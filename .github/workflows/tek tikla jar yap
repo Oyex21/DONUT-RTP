@@ -230,3 +230,28 @@ jobs:
                           && event.getFrom().getBlockZ() == event.getTo().getBlockZ()) {
                       return;
                   }
+
+UUID uuid = event.getPlayer().getUniqueId();
+if (pendingTeleports.containsKey(uuid)) {
+pendingTeleports.remove(uuid).cancel();
+event.getPlayer().sendActionBar(Component.text("Hareket ettiğin için ışınlanma iptal edildi!", NamedTextColor.RED));
+event.getPlayer().playSound(event.getPlayer().getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
+}
+}
+@EventHandler
+public void onPlayerDamage(EntityDamageEvent event) {
+if (!(event.getEntity() instanceof Player player)) return;
+UUID uuid = player.getUniqueId();
+if (pendingTeleports.containsKey(uuid)) {
+pendingTeleports.remove(uuid).cancel();
+player.sendActionBar(Component.text("Hasar aldığın için ışınlanma iptal edildi!", NamedTextColor.RED));
+player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
+}
+}
+}
+EOF
+mvn package
+- uses: actions/upload-artifact@v4
+with:
+name: DonutRTP-Jar
+path: target/DonutRTP-1.0.0.jar
