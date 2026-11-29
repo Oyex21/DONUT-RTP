@@ -1,0 +1,232 @@
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Dosyalari Olustur ve Derle
+        run: |
+          mkdir -p src/main/java/com/donutrtp
+          mkdir -p src/main/resources
+
+          cat << 'EOF' > pom.xml
+          <project xmlns="http://apache.org" xmlns:xsi="http://w3.org"
+                   xsi:schemaLocation="http://apache.org http://apache.org">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.donutrtp</groupId>
+              <artifactId>DonutRTP</artifactId>
+              <version>1.0.0</version>
+              <properties>
+                  <maven.compiler.source>17</maven.compiler.source>
+                  <maven.compiler.target>17</maven.compiler.target>
+                  <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+              <repositories>
+                  <repository>
+                      <id>papermc</id>
+                      <url>https://papermc.io</url>
+                  </repository>
+              </repositories>
+              <dependencies>
+                  <dependency>
+                      <groupId>io.papermc.paper</groupId>
+                      <artifactId>paper-api</artifactId>
+                      <version>1.20.4-R0.1-SNAPSHOT</version>
+                      <scope>provided</scope>
+                  </dependency>
+              </dependencies>
+          </project>
+          EOF
+
+          cat << 'EOF' > src/main/resources/plugin.yml
+          name: DonutRTP
+          version: 1.0.0
+          main: com.donutrtp.DonutRTP
+          api-version: '1.20'
+          commands:
+            rtp:
+              description: 30.000 blok menzil icinde rastgele isinlanir.
+              usage: /rtp
+          EOF
+
+          cat << 'EOF' > src/main/java/com/donutrtp/DonutRTP.java
+          package com.donutrtp;
+
+          import net.kyori.adventure.text.Component;
+          import net.kyori.adventure.text.format.NamedTextColor;
+          import org.bukkit.Location;
+          import org.bukkit.Material;
+          import org.bukkit.Sound;
+          import org.bukkit.World;
+          import org.bukkit.block.Block;
+          import org.bukkit.command.Command;
+          import org.bukkit.command.CommandExecutor;
+          import org.bukkit.command.CommandSender;
+          import org.bukkit.entity.Player;
+          import org.bukkit.event.EventHandler;
+          import org.bukkit.event.Listener;
+          import org.bukkit.event.entity.EntityDamageEvent;
+          import org.bukkit.event.player.PlayerMoveEvent;
+          import org.bukkit.plugin.java.JavaPlugin;
+          import org.bukkit.scheduler.BukkitRunnable;
+          import org.bukkit.scheduler.BukkitTask;
+
+          import java.util.HashMap;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.UUID;
+          import java.util.concurrent.ThreadLocalRandom;
+          import java.util.function.Consumer;
+
+          public class DonutRTP extends JavaPlugin implements CommandExecutor, Listener {
+
+              private static final int MIN_RADIUS = 1000;
+              private static final int MAX_RADIUS = 30000;
+              private static final int WARMUP_SECONDS = 5;
+              private static final int MAX_ATTEMPTS = 25;
+
+              private final Map<UUID, BukkitTask> pendingTeleports = new HashMap<>();
+
+              private static final Set<Material> UNSAFE_BLOCKS = Set.of(
+                      Material.WATER, Material.LAVA, Material.FIRE, Material.SOUL_FIRE,
+                      Material.CACTUS, Material.MAGMA_BLOCK, Material.SWEET_BERRY_BUSH,
+                      Material.POWDER_SNOW, Material.VOID_AIR, Material.AIR, Material.BEDROCK
+              );
+
+              @Override
+              public void onEnable() {
+                  getCommand("rtp").setExecutor(this);
+                  getServer().getPluginManager().registerEvents(this, this);
+                  getLogger().info("DonutRTP (30.000 Menzil - Tum Dunyalar) aktif!");
+              }
+
+              @Override
+              public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+                  if (!(sender instanceof Player player)) {
+                      sender.sendMessage("Bu komutu sadece oyuncular kullanabilir.");
+                      return true;
+                  }
+
+                  UUID uuid = player.getUniqueId();
+
+                  if (pendingTeleports.containsKey(uuid)) {
+                      player.sendMessage(Component.text("Zaten ışınlanma sürecindesin!", NamedTextColor.RED));
+                      return true;
+                  }
+
+                  World world = player.getWorld();
+                  player.sendMessage(Component.text("Güvenli konum aranıyor...", NamedTextColor.YELLOW));
+
+                  findSafeLocation(world, 0, location -> {
+                      if (!player.isOnline()) return;
+
+                      if (location == null) {
+                          player.sendMessage(Component.text("Güvenli bir konum bulunamadı, lütfen tekrar dene.", NamedTextColor.RED));
+                          return;
+                      }
+
+                      startTeleportWarmup(player, location);
+                  });
+
+                  return true;
+              }
+
+              private void findSafeLocation(World world, int attempt, Consumer<Location> callback) {
+                  if (attempt >= MAX_ATTEMPTS) {
+                      callback.accept(null);
+                      return;
+                  }
+
+                  ThreadLocalRandom random = ThreadLocalRandom.current();
+                  int x = random.nextInt(MIN_RADIUS, MAX_RADIUS + 1) * (random.nextBoolean() ? 1 : -1);
+                  int z = random.nextInt(MIN_RADIUS, MAX_RADIUS + 1) * (random.nextBoolean() ? 1 : -1);
+
+                  world.getChunkAtAsync(x >> 4, z >> 4, true).thenAccept(chunk -> {
+                      int safeY = findSafeY(world, x, z);
+
+                      if (safeY != -1) {
+                          Location safeLoc = new Location(world, x + 0.5, safeY + 1.0, z + 0.5, random.nextFloat() * 360f, 0f);
+                          callback.accept(safeLoc);
+                      } else {
+                          findSafeLocation(world, attempt + 1, callback);
+                      }
+                  });
+              }
+
+              private int findSafeY(World world, int x, int z) {
+                  World.Environment env = world.getEnvironment();
+
+                  if (env == World.Environment.NETHER) {
+                      for (int y = 120; y > 32; y--) {
+                          Block ground = world.getBlockAt(x, y, z);
+                          Block feet = world.getBlockAt(x, y + 1, z);
+                          Block head = world.getBlockAt(x, y + 2, z);
+
+                          if (!UNSAFE_BLOCKS.contains(ground.getType()) && ground.getType().isSolid()
+                                  && feet.getType().isAir() && head.getType().isAir()) {
+                              return y;
+                          }
+                      }
+                      return -1;
+                  }
+
+                  int y = world.getHighestBlockYAt(x, z);
+                  if (y <= world.getMinHeight()) return -1;
+
+                  Block ground = world.getBlockAt(x, y, z);
+                  Block feet = world.getBlockAt(x, y + 1, z);
+                  Block head = world.getBlockAt(x, y + 2, z);
+
+                  if (!UNSAFE_BLOCKS.contains(ground.getType()) && ground.getType().isSolid()
+                          && feet.getType().isAir() && head.getType().isAir()) {
+                      return y;
+                  }
+
+                  return -1;
+              }
+
+              private void startTeleportWarmup(Player player, Location target) {
+                  UUID uuid = player.getUniqueId();
+
+                  BukkitTask task = new BukkitRunnable() {
+                      int secondsLeft = WARMUP_SECONDS;
+
+                      @Override
+                      public void run() {
+                          if (!player.isOnline()) {
+                              pendingTeleports.remove(uuid);
+                              cancel();
+                              return;
+                          }
+
+                          if (secondsLeft <= 0) {
+                              pendingTeleports.remove(uuid);
+
+                              player.teleportAsync(target).thenRun(() -> {
+                                  player.sendActionBar(Component.text("Işınlandın! (" + target.getBlockX() + ", " + target.getBlockY() + ", " + target.getBlockZ() + ")", NamedTextColor.GREEN));
+                                  player.playSound(player.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 1.0f, 1.0f);
+                              });
+                              cancel();
+                              return;
+                          }
+
+                          player.sendActionBar(Component.text("Işınlanmaya " + secondsLeft + " saniye... Hareket etme!", NamedTextColor.AQUA));
+                          player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.5f, 1.2f);
+                          secondsLeft--;
+                      }
+                  }.runTaskTimer(this, 0L, 20L);
+
+                  pendingTeleports.put(uuid, task);
+              }
+
+              @EventHandler
+              public void onPlayerMove(PlayerMoveEvent event) {
+                  if (event.getFrom().getBlockX() == event.getTo().getBlockX()
+                          && event.getFrom().getBlockY() == event.getTo().getBlockY()
+                          && event.getFrom().getBlockZ() == event.getTo().getBlockZ()) {
+                      return;
+                  }
